@@ -1,0 +1,80 @@
+name: Garmin Daily Health Report
+
+on:
+  schedule:
+    # 每天北京时间 08:00 (UTC 00:00) 自动运行
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+    inputs:
+      demo_mode:
+        description: "使用示例数据测试渲染与上传（不请求 Garmin API）"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  generate-and-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Chinese fonts & rclone
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk rclone
+          fc-cache -fv
+
+      - name: Install Python dependencies & Playwright Chromium
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          playwright install chromium --with-deps
+
+      - name: Fetch Garmin data & render report image
+        env:
+          GARMIN_PERSONAL_API_KEY: ${{ secrets.GARMIN_PERSONAL_API_KEY }}
+          GARMIN_BASE_URL: ${{ vars.GARMIN_BASE_URL || 'https://personal.connectapi.garmin.com' }}
+          PROFILE_TAG: ${{ vars.PROFILE_TAG || '健身 · 网球 · 日常健康' }}
+          REPORT_TIMEZONE: Asia/Shanghai
+        run: |
+          if [ "${{ inputs.demo_mode }}" = "true" ]; then
+            python fetch_and_render.py --demo
+          else
+            python fetch_and_render.py
+          fi
+
+      - name: Upload report to Google Drive (rclone)
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          GDRIVE_FOLDER: ${{ vars.GDRIVE_FOLDER || 'GarminDailyReport' }}
+        run: |
+          if [ -z "$RCLONE_CONF" ]; then
+            echo "[INFO] 未配置 RCLONE_CONF Secret，跳过 Google Drive 上传（可先在 Artifacts 下载预览）。"
+            exit 0
+          fi
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONF" > ~/.config/rclone/rclone.conf
+          rclone copy output/ "gdrive:${GDRIVE_FOLDER}/" \
+            --include "garmin_report_*.png" \
+            --include "garmin_report_*.json" \
+            --include "latest.png" \
+            -v
+          echo "[OK] 已上传至 Google Drive 文件夹: ${GDRIVE_FOLDER}"
+
+      - name: Upload GitHub Actions artifact backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: garmin-daily-report-${{ github.run_id }}
+          path: |
+            output/garmin_report_*.png
+            output/garmin_report_*.json
+            output/latest.png
+          retention-days: 7
