@@ -141,11 +141,16 @@ def get_bearer_token(api_key: str) -> str:
         timeout=30,
     )
     resp.raise_for_status()
-    data = resp.json()
-    token = data.get("access_token") or data.get("accessToken") or data.get("token")
-    if not token:
-        raise RuntimeError(f"无法从响应中解析 access token: {list(data.keys())}")
-    return token
+    raw_text = resp.text.strip()
+    if not raw_text:
+        raise RuntimeError("Garmin token 响应为空")
+    if raw_text.startswith("{"):
+        data = resp.json()
+        token = data.get("access_token") or data.get("accessToken") or data.get("token")
+        if not token:
+            raise RuntimeError(f"无法从 JSON 响应中解析 access token: {list(data.keys())}")
+        return str(token).strip()
+    return raw_text.strip('"')
 
 
 def api_get(session: Any, path: str, params: dict[str, Any] | None = None) -> Any:
