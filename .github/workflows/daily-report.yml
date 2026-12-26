@@ -66,6 +66,8 @@ jobs:
             --include "garmin_report_*.png" \
             --include "garmin_report_*.json" \
             --include "latest.png" \
+            --include "latest_garmin_report.json" \
+            --include "debug_schema.json" \
             -v
           echo "[OK] 已上传至 Google Drive 文件夹: ${GDRIVE_FOLDER}"
 
@@ -77,4 +79,6 @@ jobs:
             output/garmin_report_*.png
             output/garmin_report_*.json
             output/latest.png
+            output/latest_garmin_report.json
+            output/debug_schema.json
           retention-days: 7
