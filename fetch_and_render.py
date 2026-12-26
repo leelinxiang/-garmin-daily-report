@@ -534,11 +534,11 @@ def build_report_data() -> tuple[dict[str, Any], dict[str, Any]]:
     rem_sec = pick_first(sleep_rec, "remSleepSeconds") or 0
     awake_sec = pick_first(sleep_rec, "awakeSleepSeconds") or 0
     sleep_score = extract_sleep_score(sleep_rec, sleep_today)
-    sleep_hr = pick_first(sleep_rec, "averageHeartRate", "avgSleepHeartRate") or (
-        sleep_today.get("avgSleepHeartRate") if isinstance(sleep_today, dict) else None
+    sleep_hr = pick_first(sleep_rec, "avgHeartRate", "averageHeartRate", "avgSleepHeartRate") or (
+        pick_first(sleep_today, "avgHeartRate", "avgSleepHeartRate") if isinstance(sleep_today, dict) else None
     )
-    bed_time = fmt_clock(pick_first(sleep_rec, "sleepStartTimestampLocal", "sleepStartTimestampGMT"), REPORT_TZ)
-    wake_time = fmt_clock(pick_first(sleep_rec, "sleepEndTimestampLocal", "sleepEndTimestampGMT"), REPORT_TZ)
+    bed_time = fmt_clock(pick_first(sleep_rec, "sleepStartTimestampGMT", "sleepStartTimestampLocal"), REPORT_TZ)
+    wake_time = fmt_clock(pick_first(sleep_rec, "sleepEndTimestampGMT", "sleepEndTimestampLocal"), REPORT_TZ)
 
     sleep_bars: list[dict[str, Any]] = []
     for row in raw_sleep_list or []:
@@ -562,9 +562,15 @@ def build_report_data() -> tuple[dict[str, Any], dict[str, Any]]:
     hrv_7_avg = hrv_summary.get("weeklyAvg")
     baseline = hrv_summary.get("baseline") or {}
 
-    # Parse Daily Summary & Stress Breakdown
-    sum_list = summaries_7 if isinstance(summaries_7, list) else (summaries_7 or {}).get("dailySummaries", [])
-    today_sum = {}
+    # Parse Daily Summary & Stress Breakdown (兼容 v2 嵌套结构 {"data": [...]} 与旧版扁平结构)
+    if isinstance(summaries_7, list):
+        sum_list = summaries_7
+    elif isinstance(summaries_7, dict):
+        sum_list = summaries_7.get("data") or summaries_7.get("dailySummaries") or []
+    else:
+        sum_list = []
+
+    today_sum: dict[str, Any] = {}
     for row in sum_list or []:
         if isinstance(row, dict) and row.get("calendarDate") == today_s:
             today_sum = row
@@ -572,38 +578,69 @@ def build_report_data() -> tuple[dict[str, Any], dict[str, Any]]:
     if not today_sum and sum_list:
         today_sum = sum_list[-1] if isinstance(sum_list[-1], dict) else {}
 
-    rhr = today_sum.get("restingHeartRate") or hr_today.get("restingHeartRate")
-    min_hr = today_sum.get("minHeartRate") or hr_today.get("minHeartRate")
-    max_hr = today_sum.get("maxHeartRate") or hr_today.get("maxHeartRate")
-    avg_stress = today_sum.get("averageStressLevel")
-    max_stress = today_sum.get("maxStressLevel")
-    rest_st = today_sum.get("restStressDuration") or 0
-    low_st = today_sum.get("lowStressDuration") or 0
-    med_st = today_sum.get("mediumStressDuration") or 0
-    high_st = today_sum.get("highStressDuration") or 0
-    other_st = (today_sum.get("activityStressDuration") or 0) + (today_sum.get("uncategorizedStressDuration") or 0)
+    hr_obj = today_sum.get("heartRate") if isinstance(today_sum.get("heartRate"), dict) else {}
+    st_obj = today_sum.get("stress") if isinstance(today_sum.get("stress"), dict) else {}
+    mv_obj = today_sum.get("movement") if isinstance(today_sum.get("movement"), dict) else {}
+    steps_obj = mv_obj.get("steps") if isinstance(mv_obj.get("steps"), dict) else {}
+    cal_obj = today_sum.get("calories") if isinstance(today_sum.get("calories"), dict) else {}
+    resp_obj = today_sum.get("respiration") if isinstance(today_sum.get("respiration"), dict) else {}
+    bb_sum_obj = today_sum.get("bodyBattery") if isinstance(today_sum.get("bodyBattery"), dict) else {}
 
-    steps = today_sum.get("totalSteps")
-    dist_km = (today_sum.get("totalDistanceMeters") or 0) / 1000.0
-    active_kcal = today_sum.get("activeKilocalories")
-    total_kcal = today_sum.get("totalKilocalories")
+    rhr = today_sum.get("restingHeartRate") or hr_obj.get("restingValue") or hr_today.get("restingHeartRate")
+    min_hr = today_sum.get("minHeartRate") or hr_obj.get("minValue") or hr_today.get("minHeartRate")
+    max_hr = today_sum.get("maxHeartRate") or hr_obj.get("maxValue") or hr_today.get("maxHeartRate")
+
+    avg_stress = today_sum.get("averageStressLevel") if today_sum.get("averageStressLevel") is not None else st_obj.get("avgLevel")
+    max_stress = today_sum.get("maxStressLevel") if today_sum.get("maxStressLevel") is not None else st_obj.get("maxLevel")
+    rest_st = today_sum.get("restStressDuration") or ((st_obj.get("restDurationInMillis") or 0) / 1000.0)
+    low_st = today_sum.get("lowStressDuration") or ((st_obj.get("lowStressDurationInMillis") or 0) / 1000.0)
+    med_st = today_sum.get("mediumStressDuration") or ((st_obj.get("mediumStressDurationInMillis") or 0) / 1000.0)
+    high_st = today_sum.get("highStressDuration") or ((st_obj.get("highStressDurationInMillis") or 0) / 1000.0)
+    other_st = (
+        (today_sum.get("activityStressDuration") or ((st_obj.get("activityDurationInMillis") or 0) / 1000.0))
+        + (today_sum.get("uncategorizedStressDuration") or ((st_obj.get("uncategorizedDurationInMillis") or 0) / 1000.0))
+    )
+
+    steps = today_sum.get("totalSteps") if today_sum.get("totalSteps") is not None else steps_obj.get("value")
+    dist_m = today_sum.get("totalDistanceMeters") if today_sum.get("totalDistanceMeters") is not None else (steps_obj.get("distanceInMeters") or 0)
+    dist_km = dist_m / 1000.0
+    active_kcal = today_sum.get("activeKilocalories") if today_sum.get("activeKilocalories") is not None else cal_obj.get("burnedActive")
+    total_kcal = today_sum.get("totalKilocalories") if today_sum.get("totalKilocalories") is not None else cal_obj.get("burnedTotal")
     sedentary_sec = today_sum.get("sedentarySeconds") or 0
-    resp_avg = today_sum.get("averageWakingRespirationValue") or today_sum.get("averageRespirationValue")
+    resp_avg = (
+        today_sum.get("averageWakingRespirationValue")
+        or today_sum.get("averageRespirationValue")
+        or resp_obj.get("avgValue")
+    )
 
-    rhr_vals = [r.get("restingHeartRate") for r in (sum_list or []) if isinstance(r, dict) and r.get("restingHeartRate")]
-    rhr_7_avg = round(sum(rhr_vals) / len(rhr_vals), 1) if rhr_vals else None
+    rhr_vals = []
+    for r in sum_list or []:
+        if not isinstance(r, dict):
+            continue
+        rv = r.get("restingHeartRate") or (r.get("heartRate") or {}).get("restingValue")
+        if rv:
+            rhr_vals.append(rv)
+    rhr_7_avg = (
+        round(sum(rhr_vals) / len(rhr_vals), 1)
+        if rhr_vals
+        else hr_today.get("lastSevenDaysAvgRestingHeartRate")
+    )
 
     # Parse Body Battery
     bb_row = battery_today[0] if isinstance(battery_today, list) and battery_today else (battery_today or {})
-    bb_charged = bb_row.get("charged") if isinstance(bb_row, dict) else None
-    bb_drained = bb_row.get("drained") if isinstance(bb_row, dict) else None
+    bb_charged = (bb_row.get("charged") if isinstance(bb_row, dict) else None)
+    if bb_charged is None:
+        bb_charged = bb_sum_obj.get("chargedValue")
+    bb_drained = (bb_row.get("drained") if isinstance(bb_row, dict) else None)
+    if bb_drained is None:
+        bb_drained = bb_sum_obj.get("drainedValue")
     bb_points: list[tuple[str, float]] = []
     if isinstance(bb_row, dict):
         for pt in bb_row.get("bodyBatteryValuesArray") or []:
             if isinstance(pt, list) and len(pt) >= 2 and pt[1] is not None:
                 bb_points.append((fmt_clock(pt[0], REPORT_TZ), float(pt[1])))
-    bb_current = bb_points[-1][1] if bb_points else None
-    bb_max = max((p[1] for p in bb_points), default=None)
+    bb_current = bb_points[-1][1] if bb_points else bb_sum_obj.get("latestValue")
+    bb_max = max((p[1] for p in bb_points), default=bb_sum_obj.get("maxValue"))
 
     # Parse VO2 Max (generic/running + cycling)
     vo2_points: list[tuple[str, float]] = []
